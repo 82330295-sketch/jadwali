@@ -1,131 +1,120 @@
+// Unit tests for the logic in course.dart and scheduler.dart.
+// Run them with: flutter test
+
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:jadwali/data/demo_data.dart';
-import 'package:jadwali/logic/scheduler.dart';
-import 'package:jadwali/models/models.dart';
-
-int t(int h, [int m = 0]) => h * 60 + m;
-
-Section sec(String label, Set<Day> days, int start, int end, {String dr = 'Dr. X'}) =>
-    Section(label: label, instructor: dr, days: days, start: start, end: end);
+import 'package:jadwali/course.dart';
+import 'package:jadwali/demo_data.dart';
+import 'package:jadwali/scheduler.dart';
 
 void main() {
-  final scheduler = Scheduler();
+  Scheduler scheduler = Scheduler();
 
-  group('Section.conflictsWith', () {
-    test('overlapping times on the same day conflict', () {
-      final a = sec('A', {Day.mon}, t(9), t(10));
-      final b = sec('B', {Day.mon}, t(9, 30), t(10, 30));
-      expect(a.conflictsWith(b), isTrue);
-    });
-
-    test('same time on different days does not conflict', () {
-      final a = sec('A', {Day.mon}, t(9), t(10));
-      final b = sec('B', {Day.tue}, t(9), t(10));
-      expect(a.conflictsWith(b), isFalse);
-    });
-
-    test('back-to-back classes do not conflict', () {
-      final a = sec('A', {Day.mon}, t(9), t(10));
-      final b = sec('B', {Day.mon}, t(10), t(11));
-      expect(a.conflictsWith(b), isFalse);
-    });
+  test('sections at the same time on the same day conflict', () {
+    Section a = Section('A', 'Dr. X', [mon], t(9), t(10));
+    Section b = Section('B', 'Dr. Y', [mon], t(9, 30), t(10, 30));
+    expect(a.conflictsWith(b), true);
   });
 
-  group('generate', () {
-    test('finds only conflict-free combinations', () {
-      final courses = [
-        Course(code: 'A', name: 'A', sections: [
-          sec('1', {Day.mon}, t(9), t(10)),
-          sec('2', {Day.mon}, t(11), t(12)),
-        ]),
-        Course(code: 'B', name: 'B', sections: [
-          sec('1', {Day.mon}, t(9), t(10)), // clashes with A1
-        ]),
-      ];
-      final result = scheduler.generate(courses, const Preferences());
-      expect(result.schedules.length, 1);
-      expect(result.schedules.first.picks.first.section.label, '2');
-    });
+  test('same time on different days does not conflict', () {
+    Section a = Section('A', 'Dr. X', [mon], t(9), t(10));
+    Section b = Section('B', 'Dr. Y', [tue], t(9), t(10));
+    expect(a.conflictsWith(b), false);
+  });
 
-    test('demo data gives schedules sorted best first', () {
-      final result = scheduler.generate(
-          demoCourses(), const Preferences(time: TimePreference.morning));
-      expect(result.hasSchedules, isTrue);
-      final scores = result.schedules.map((s) => s.score).toList();
-      for (var i = 1; i < scores.length; i++) {
-        expect(scores[i - 1] >= scores[i], isTrue);
-      }
-      for (final s in result.schedules) {
-        for (var i = 0; i < s.picks.length; i++) {
-          for (var j = i + 1; j < s.picks.length; j++) {
-            expect(s.picks[i].section.conflictsWith(s.picks[j].section), isFalse);
-          }
+  test('back-to-back classes do not conflict', () {
+    Section a = Section('A', 'Dr. X', [mon], t(9), t(10));
+    Section b = Section('B', 'Dr. Y', [mon], t(10), t(11));
+    expect(a.conflictsWith(b), false);
+  });
+
+  test('formatTime writes 12-hour times', () {
+    expect(formatTime(t(8, 30)), '8:30 AM');
+    expect(formatTime(t(12)), '12:00 PM');
+    expect(formatTime(t(15, 5)), '3:05 PM');
+  });
+
+  test('only conflict-free combinations are generated', () {
+    Course a = Course('A', 'Course A', Colors.red);
+    a.addSection(Section('1', 'Dr. X', [mon], t(9), t(10)));
+    a.addSection(Section('2', 'Dr. X', [mon], t(11), t(12)));
+    Course b = Course('B', 'Course B', Colors.blue);
+    b.addSection(Section('1', 'Dr. Y', [mon], t(9), t(10))); // clashes with A1
+
+    List<Schedule> schedules = scheduler.generateSchedules([a, b], Preferences());
+    expect(schedules.length, 1);
+    expect(schedules[0].choices[0].section.label, '2');
+  });
+
+  test('demo schedules are sorted best first and have no conflict', () {
+    Preferences prefs = Preferences();
+    prefs.timeOfDay = 'morning';
+    List<Schedule> schedules = scheduler.generateSchedules(getDemoCourses(), prefs);
+    expect(schedules.isNotEmpty, true);
+    for (int i = 1; i < schedules.length; i++) {
+      expect(schedules[i - 1].score >= schedules[i].score, true);
+    }
+    for (Schedule s in schedules) {
+      for (int i = 0; i < s.choices.length; i++) {
+        for (int j = i + 1; j < s.choices.length; j++) {
+          expect(s.choices[i].section.conflictsWith(s.choices[j].section), false);
         }
       }
-    });
-
-    test('reports courses without sections', () {
-      final result = scheduler.generate(
-          [Course(code: 'EMPTY', name: 'Empty')], const Preferences());
-      expect(result.emptyCourses.single.code, 'EMPTY');
-    });
+    }
   });
 
-  group('conflicts and alternatives', () {
-    test('conflict demo names the clashing pair and offers alternatives', () {
-      final result = scheduler.generate(conflictDemoCourses(), const Preferences());
-      expect(result.hasSchedules, isFalse);
-      expect(result.conflicts.length, 1);
-      final pair = {result.conflicts.first.a.code, result.conflicts.first.b.code};
-      expect(pair, {'CSCI 250', 'PHYS 220'});
-      final dropped = result.alternatives.map((a) => a.dropped.code).toSet();
-      expect(dropped, containsAll(['CSCI 250', 'PHYS 220']));
-    });
+  test('conflict demo finds the clashing pair and the alternatives', () {
+    List<Course> courses = getConflictCourses();
+    expect(scheduler.generateSchedules(courses, Preferences()).isEmpty, true);
+
+    List<Clash> clashes = scheduler.findClashes(courses);
+    expect(clashes.length, 1);
+    expect(clashes[0].first.code, 'CSCI 250');
+    expect(clashes[0].second.code, 'PHYS 220');
+
+    List<String> dropped = [];
+    for (Alternative a in scheduler.findAlternatives(courses, Preferences())) {
+      dropped.add(a.dropped.code);
+    }
+    expect(dropped.contains('CSCI 250'), true);
+    expect(dropped.contains('PHYS 220'), true);
   });
 
-  group('score', () {
-    final morning = Course(code: 'M', name: 'M', sections: [sec('1', {Day.mon}, t(8), t(9))]);
-    final evening = Course(code: 'E', name: 'E', sections: [sec('1', {Day.tue}, t(16), t(17))]);
+  test('morning preference: an evening class halves the score', () {
+    Course m = Course('M', 'Morning', Colors.red);
+    m.addSection(Section('1', 'Dr. X', [mon], t(8), t(9)));
+    Course e = Course('E', 'Evening', Colors.blue);
+    e.addSection(Section('1', 'Dr. Y', [tue], t(16), t(17)));
+    Preferences prefs = Preferences();
+    prefs.timeOfDay = 'morning';
 
-    test('morning preference: all-morning schedule scores 100', () {
-      final s = scheduler.score(
-          [Pick(morning, morning.sections.first)], const Preferences(time: TimePreference.morning));
-      expect(s.score, 100);
-    });
+    Schedule s = Schedule([Choice(m, m.sections[0]), Choice(e, e.sections[0])]);
+    scheduler.scoreSchedule(s, prefs);
+    expect(s.score, 50);
+  });
 
-    test('morning preference: evening class lowers the score', () {
-      final s = scheduler.score([
-        Pick(morning, morning.sections.first),
-        Pick(evening, evening.sections.first),
-      ], const Preferences(time: TimePreference.morning));
-      expect(s.score, 50);
-    });
+  test('preferred doctor gives 100, the other doctor gives 0', () {
+    Course c = Course('C', 'Course', Colors.red);
+    c.addSection(Section('1', 'Dr. Good', [mon], t(9), t(10)));
+    c.addSection(Section('2', 'Dr. Other', [mon], t(11), t(12)));
+    Preferences prefs = Preferences();
+    prefs.doctors.add('Dr. Good');
 
-    test('preferred instructor raises the score', () {
-      final c = Course(code: 'C', name: 'C', sections: [
-        sec('1', {Day.mon}, t(9), t(10), dr: 'Dr. Good'),
-        sec('2', {Day.mon}, t(11), t(12), dr: 'Dr. Other'),
-      ]);
-      const prefs = Preferences(preferredInstructors: {'Dr. Good'});
-      expect(scheduler.score([Pick(c, c.sections[0])], prefs).score, 100);
-      expect(scheduler.score([Pick(c, c.sections[1])], prefs).score, 0);
-    });
+    Schedule good = Schedule([Choice(c, c.sections[0])]);
+    Schedule other = Schedule([Choice(c, c.sections[1])]);
+    scheduler.scoreSchedule(good, prefs);
+    scheduler.scoreSchedule(other, prefs);
+    expect(good.score, 100);
+    expect(other.score, 0);
+  });
 
-    test('going over max days is penalised', () {
-      const prefs = Preferences(maxDays: 1);
-      final s = scheduler.score([
-        Pick(morning, morning.sections.first),
-        Pick(evening, evening.sections.first),
-      ], prefs);
-      expect(s.dayCount, 2);
-      expect(s.score, 50);
-    });
-
-    test('gap minutes are counted per day', () {
-      final a = Course(code: 'A', name: 'A', sections: [sec('1', {Day.mon, Day.wed}, t(8), t(9))]);
-      final b = Course(code: 'B', name: 'B', sections: [sec('1', {Day.mon, Day.wed}, t(11), t(12))]);
-      final picks = [Pick(a, a.sections.first), Pick(b, b.sections.first)];
-      expect(Scheduler.gapMinutes(picks), 240); // 2 h on Mon + 2 h on Wed
-    });
+  test('gaps are counted for every day', () {
+    Course a = Course('A', 'A', Colors.red);
+    a.addSection(Section('1', 'Dr. X', [mon, wed], t(8), t(9)));
+    Course b = Course('B', 'B', Colors.blue);
+    b.addSection(Section('1', 'Dr. Y', [mon, wed], t(11), t(12)));
+    Schedule s = Schedule([Choice(a, a.sections[0]), Choice(b, b.sections[0])]);
+    expect(s.gapMinutes(), 240); // 2 hours on Monday + 2 hours on Wednesday
+    expect(s.dayCount(), 2);
   });
 }
